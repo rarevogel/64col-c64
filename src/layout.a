@@ -1,0 +1,26 @@
+; where the pieces go inside the KERNAL ROM (901227-03)
+; old screen editor area: $E518-$E5B3, $E5CA-$EA30, $EA37-$EA60,
+;   $EC44-$EC77 (CHR$(14) code), $ECB9-$ECE6 (VIC table), $ECF0-$ED08
+; tape area: $F72C-$FB8D, $FB97-$FCD0, plus pieces of the tape branches
+RENDERAT  = $F72C + 770        ; after the fonts
+RENDEREND = $FB8E
+CASEAT    = $FB97              ; basin + recase
+CASEEND   = $FCD1
+KEYAT     = $ECB9
+KEYEND    = $ECE7
+TABAT     = $EA37
+TABEND    = $EA61
+LOWIMGAT  = $EC44
+LOWIMGEND = $EC78
+RAMIMGAT  = $F53C
+RAMIMGEND = $F5A9
+RAM2AT    = $F38E
+RAM2END   = $F3D3
+FONTAT    = $F72C
+FONTEND   = $F72C + 640
+LFONTAT   = $F72C + 640
+LFONTEND  = $F72C + 770
+INIT2AT   = $F17C              ; tape CHRIN code
+INIT2END  = $F1AD
+MKSHAT    = $F662              ; tape SAVE code
+MKSHEND   = $F68E

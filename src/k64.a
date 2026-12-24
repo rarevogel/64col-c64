@@ -1,0 +1,1511 @@
+; =====================================================================
+;  K64 - a 64-column screen editor for the Commodore 64
+;  Hires bitmap (320x200), 5x8 monospaced font, 64x25 characters.
+;
+;  Two builds from this one source (ACME assembler):
+;    acme -DPRG=0 ...  -> KERNAL patch (needs your own kernal-901227-03.bin)
+;    acme -DPRG=1 ...  -> 64col.prg, loadable driver (LOAD, RUN)
+;
+;  Memory used (both builds):
+;    $A000-$A63F  text buffer, 64x25 screen codes  (RAM under BASIC ROM)
+;    $A640-$A6FF  helper routines that run with the ROMs switched off
+;    $D000-$D3E7  colour matrix                    (RAM under the I/O area)
+;    $E000-$FF3F  bitmap                           (RAM under KERNAL ROM)
+;    $FFFA-$FFFF  RAM copies of the CPU vectors
+;    $02A7-$02FF  trampoline + variables
+;  BASIC keeps all of its 38911 bytes, $C000-$CFFF stays free in the
+;  KERNAL build (the PRG build lives there).
+; =====================================================================
+!cpu 6510
+!ifndef PRG { PRG = 0 }
+
+TXT     = $A000
+BMP     = $E000
+RAMC    = $A640
+SHH     = $A700         ; shift tables: [off*32+v] -> left / right byte
+SHL     = $A800
+RFONT   = $A900         ; unpacked fonts: 8 rows of 5-bit values
+RLFONT  = RFONT+1024
+LOW     = $02A7
+
+NDX     = $C6
+RVS     = $C7
+INDX    = $C8
+LXSP    = $C9
+LXSPC   = $CA
+BLNSW   = $CC
+BLNCT   = $CD
+GDBLN   = $CE
+BLNON   = $CF
+CRSW    = $D0
+PNT     = $D1
+PNTR    = $D3
+QTSW    = $D4
+LNMX    = $D5
+TBLX    = $D6
+DATA    = $D7
+INSRT   = $D8
+LDTB    = $D9           ; 25 link bytes + sentinel ($F2)
+BP      = $F3           ; bitmap / destination pointer (was colour ptr)
+FP      = $B0           ; font / source pointer (was tape timing)
+COLOR   = $0286
+KEYLOG  = $028F
+SHFLAG  = $028D
+LSTSHF  = $028E
+MODE    = $0291
+AUTODN  = $0292
+ILINE   = $02A5
+
+; ---- variables after the low RAM code (see lowimg)
+GB      = $02D0         ; 16 bytes: shifted glyph, left and right byte
+M0      = GB+16
+M1      = M0+1
+busy    = M1+1
+lcase   = busy+1
+want    = lcase+1
+pend    = want+1
+curfg   = pend+1
+curbg   = curfg+1
+LROW    = curbg+1
+RR      = LROW+1
+CC      = RR+1
+RCODE   = CC+1
+REVM    = RCODE+1
+OFF     = REVM+1         ; holds off*32
+X5      = OFF+1
+X5H     = X5+1
+G0      = X5H+1
+G1      = G0+1
+LEN     = G1+1          ; 2 bytes
+XS      = LEN+2
+YS      = XS+1
+T1      = YS+1
+!if T1 > $02FF { !error "low RAM vars overflow" }
+
+!if PRG = 0 {
+    !source "src/layout.a"
+} else {
+    RENDERAT=0
+    RENDEREND=0
+    IRQAT=0
+    IRQEND=0
+    CASEAT=0
+    CASEEND=0
+    TABAT=0
+    TABEND=0
+    LOWIMGAT=0
+    LOWIMGEND=0
+    RAMIMGAT=0
+    RAMIMGEND=0
+    RAM2AT=0
+    INIT2AT=0
+    INIT2END=0
+    MKSHAT=0
+    MKSHEND=0
+    RAM2END=0
+    KEYAT=0
+    KEYEND=0
+    FONTAT=0
+    FONTEND=0
+    LFONTAT=0
+    LFONTEND=0
+}
+
+!macro at .a {
+  !if PRG = 0 { * = .a, overlay }
+}
+!macro upto .e {
+  !if PRG = 0 { !if * > .e { !error "chunk overflows ", .e } }
+}
+
+; =====================================================================
+!if PRG = 0 {
+    !to "build/kernal-64.bin", plain
+    * = $E000
+    !binary "build/kernal-orig.bin"
+
+    ; ---- small patches in the stock KERNAL ------------------------
+    * = $E1DA, overlay
+    !byte 8                 ; LOAD/SAVE/VERIFY default device 8 (was 1)
+    * = $E506, overlay
+    !byte 64                ; SCREEN returns 64 columns
+    * = $E510, overlay
+    jsr setpnt              ; PLOT
+    * = $EA34, overlay
+    jmp myirq               ; cursor blink + watchdog, then $EA61
+    * = $F163, overlay
+    jmp basin               ; keyboard input
+    * = $F170, overlay
+    jmp basin               ; screen input (device 3)
+    * = $F1D2, overlay
+    jmp bsout               ; screen output
+    ; ---- tape is gone: every tape path ends in DEVICE NOT PRESENT --
+    * = $F179, overlay
+    jmp $F707               ; CHRIN from tape
+    * = $F1E5, overlay
+    pla                     ; CHROUT to tape: drop saved Y/X, error 5
+    tay
+    pla
+    tax
+    jmp $F707
+    * = $F2C8, overlay
+    jmp $F2F1               ; CLOSE tape file: just drop it
+    * = $F38B, overlay
+    jmp $F707               ; OPEN tape
+    * = $F539, overlay
+    jmp $F707               ; LOAD from tape
+    * = $F65F, overlay
+    jmp $F707               ; SAVE to tape
+    ; ---- SHIFT+RUN/STOP text: L(shift-O)"*" RETURN R(shift-U) RETURN
+    * = $ECE7, overlay
+runtxt:
+    !byte $4C,$CF,$22,$2A,$22,$0D,$52,$D5,$0D
+} else {
+    !to "build/payload.bin", plain
+    * = $C000
+}
+
+; =====================================================================
+;  init - replaces $E518 (called by CINT and by the RESTORE warm start)
+; =====================================================================
+    +at $E518
+init:
+    lda #3
+    sta $9A
+    lda #0
+    sta $99
+    sta MODE
+    sta BLNON
+    ldx #6
+-   lda vicval,x
+    ldy vicreg,x
+    sta $D000,y
+    dex
+    bpl -
+    lda $DD00
+    and #$FC                ; VIC bank 3 ($C000-$FFFF)
+    sta $DD00
+    lda #<keylog
+    sta KEYLOG
+    lda #>keylog
+    sta KEYLOG+1
+    lda #10
+    sta $0289
+    sta $028C
+    lda #14
+    sta COLOR
+    lda #4
+    sta $028B
+    lda #12
+    sta BLNCT
+    sta BLNSW
+    jsr init2
+    lda #0
+    sta busy
+    sta lcase
+    sta want
+    sta pend
+    jsr setcol
+    lda $01
+    pha
+    and #$FE                ; BASIC ROM off: text buffer visible
+    sta $01
+    jsr clrscr
+    pla
+    sta $01
+    rts
+    +upto $E5B4
+
+; =====================================================================
+;  main chunk ($E5CA-$EA30)
+; =====================================================================
+    +at $E5CA
+
+; ---- CHROUT to the screen ---------------------------------------------
+!zone bsout
+bsout:
+    pha
+    sta DATA
+    txa
+    pha
+    tya
+    pha
+    lda $01
+    pha
+    and #$FE
+    sta $01
+    inc busy
+    lda pend
+    beq +
+    jsr recase
++   lda #0
+    sta CRSW
+    ldy PNTR
+    lda DATA
+    bpl +
+    jmp hichr
++   cmp #$0D
+    bne +
+    jmp docr
++   cmp #$20
+    bcc .ctl
+    cmp #$60
+    bcc +
+    and #$DF
+    bne ++
++   and #$3F
+++  jsr qtchk
+    jmp prt1
+.ctl:
+    ldx INSRT
+    beq +
+    jmp prtrv
++   cmp #$14
+    bne .nd
+    ; -- DEL
+    tya
+    bne +
+    jsr back
+    jmp .dsp
++   jsr bol
+    dey
+    sty PNTR
+-   iny
+    lda (PNT),y
+    dey
+    sta (PNT),y
+    iny
+    cpy LNMX
+    bne -
+.dsp:
+    lda #$20
+    sta (PNT),y
+    jmp redraw
+.nd:
+    ldx QTSW
+    beq +
+    jmp prtrv
++   cmp #$12
+    bne +
+    sta RVS
++   cmp #$13
+    bne +
+    jsr home
++   cmp #$1D
+    bne .nr
+    ; -- cursor right
+    iny
+    jsr eolrow
+    sty PNTR
+    dey
+    cpy LNMX
+    bcc .x1
+    dec TBLX
+    jsr nxtln
+    ldy #0
+    sty PNTR
+.x1: jmp exit
+.nr:
+    cmp #$11
+    bne .nn
+    ; -- cursor down
+    tya
+    clc
+    adc #64
+    tay
+    inc TBLX
+    cmp LNMX
+    bcc +
+    beq +
+    dec TBLX
+-   sbc #64
+    bcc ++
+    sta PNTR
+    bne -
+++  jsr nxtln
+    jmp exit
++   sty PNTR
+    jmp exit
+.nn:
+    jsr colchk
+    cmp #$0E
+    bne +
+    lda #1
+    jmp setcase
++   cmp #$08
+    bne +
+    lda #$80
+    ora MODE
+    bmi .sm
++   cmp #$09
+    bne .x2
+    lda #$7F
+    and MODE
+.sm: sta MODE
+.x2: jmp exit
+
+!zone hichr
+hichr:
+    and #$7F
+    cmp #$7F
+    bne +
+    lda #$5E
++   cmp #$20
+    bcc +
+    jmp prt0
++   cmp #$0D
+    bne +
+    jmp docr
++   ldx QTSW
+    bne .qrv
+    cmp #$14
+    bne .ni
+    ; -- INSERT
+    ldy LNMX
+    lda (PNT),y
+    cmp #$20
+    bne +
+    cpy PNTR
+    bne .doi
++   cpy #127
+    beq .x3
+    ldx TBLX
+    jsr autoins
+.doi:
+    ldy LNMX
+-   dey
+    lda (PNT),y
+    iny
+    sta (PNT),y
+    dey
+    cpy PNTR
+    bne -
+    lda #$20
+    sta (PNT),y
+    inc INSRT
+    jmp redraw
+.ni:
+    ldx INSRT
+    beq +
+.qrv:
+    ora #$40
+    jmp prtrv
++   cmp #$11
+    bne .nu
+    ; -- cursor up
+    ldx TBLX
+    beq .x3
+    dec TBLX
+    lda PNTR
+    sec
+    sbc #64
+    bcc +
+    sta PNTR
+    bpl .x3
++   jsr setpnt
+    jmp exit
+.nu:
+    cmp #$12
+    bne +
+    lda #0
+    sta RVS
+    beq .x3
++   cmp #$1D
+    bne .nl
+    ; -- cursor left
+    tya
+    beq +
+    jsr bol
+    dey
+    sty PNTR
+    jmp exit
++   jsr back
+    jmp exit
+.nl:
+    cmp #$13
+    bne +
+    jsr clrscr
+    jmp exit
++   ora #$80
+    jsr colchk
+    cmp #$8E
+    bne .x3
+    lda #0
+    jmp setcase
+.x3: jmp exit
+
+; ---- print a character (E691/E693/E697 equivalents) ------------------
+prt0:
+    ora #$40
+prt1:
+    ldx RVS
+    beq prt2
+prtrv:
+    ora #$80
+prt2:
+    ldx INSRT
+    beq +
+    dec INSRT
++   ldx #2
+    stx BLNCT
+    ldy PNTR
+    sta (PNT),y
+    jsr draw
+    jsr adv
+exit:
+    lda INSRT
+    beq +
+    lsr QTSW
++   dec busy
+    pla
+    sta $01
+    pla
+    tay
+    pla
+    tax
+    pla
+    clc
+    cli
+    rts
+
+docr:
+    ldx #0
+    stx INSRT
+    stx RVS
+    stx QTSW
+    stx PNTR
+    jsr nxtln
+    jmp exit
+
+; redraw the logical line from the cursor to its end, then exit
+redraw:
+    ldy PNTR
+-   sty YS
+    lda (PNT),y
+    jsr draw
+    ldy YS
+    iny
+    cpy LNMX
+    bcc -
+    beq -
+    jmp exit
+
+setcase:
+    sta want
+    jsr recase
+    jmp exit
+
+; ---- advance cursor after printing (E6B6) -----------------------------
+!zone adv
+adv:
+    jsr eolrow
+    inc PNTR
+    lda LNMX
+    cmp PNTR
+    bcs .r
+    cmp #127
+    beq .full
+    lda AUTODN
+    beq +
+    jmp autoins
++   ldx TBLX
+    cpx #25
+    bcc +
+    jsr scrup
+    dec TBLX
+    ldx TBLX
++   jmp link
+.full:
+    dec TBLX
+    jsr nxtln
+    lda #0
+    sta PNTR
+.r: rts
+
+; ---- CHRIN from keyboard/screen (E632) ------------------------------------
+clrscr:
+    ldx #25
+    lda #$80
+-   sta LDTB,x
+    dex
+    bpl -
+    ldx #24
+-   jsr clrrow
+    dex
+    bpl -
+home:
+    lda #0
+    sta PNTR
+    sta TBLX
+setpnt:                         ; E56C: TBLX + physical column -> PNT etc.
+    ldx TBLX
+    lda PNTR
+-   ldy LDTB,x
+    bmi +
+    clc
+    adc #64
+    sta PNTR
+    dex
+    bpl -
++   stx LROW
+    jsr pntx
+    lda #63
+-   inx
+    ldy LDTB,x
+    bmi +
+    clc
+    adc #64
+    bne -
++   sta LNMX
+    rts
+
+pntx:                           ; PNT = TXT + X*64
+    jsr rlo
+    sta PNT
+    txa
+    lsr
+    lsr
+    ora #>TXT
+    sta PNT+1
+    rts
+txp:                            ; FP = TXT + X*64
+    jsr rlo
+    sta FP
+    txa
+    lsr
+    lsr
+    ora #>TXT
+    sta FP+1
+    rts
+bmp:                            ; BP = BMP + X*320
+    jsr rlo
+    sta BP
+    txa
+    lsr
+    lsr
+    sta T1
+    txa
+    clc
+    adc T1
+    adc #>BMP
+    sta BP+1
+    rts
+rlo:
+    txa
+    asl
+    asl
+    asl
+    asl
+    asl
+    asl
+    rts
+
+nxtln:                          ; E87C: to the start of the next line
+    lsr LXSP
+    ldx TBLX
+-   inx
+    cpx #25
+    bne +
+    jsr scrup
++   lda LDTB,x
+    bpl -
+    stx TBLX
+    jmp setpnt
+
+eolrow:                         ; E8B3 (keeps Y)
+    lda PNTR
+    and #63
+    cmp #63
+    bne +
+    ldx TBLX
+    cpx #25
+    beq +
+    inc TBLX
++   rts
+
+bol:                            ; E8A1
+    lda PNTR
+    cmp #64
+    bne +
+    dec TBLX
++   rts
+
+back:                           ; E701: to the end of the previous line
+    ldx TBLX
+    bne +
+    stx PNTR
+    pla
+    pla
+    jmp exit
++   dex
+    stx TBLX
+    jsr setpnt
+    ldy LNMX
+    sty PNTR
+    rts
+
+qtchk:
+    cmp #$22
+    bne +
+    lda QTSW
+    eor #1
+    sta QTSW
+    lda #$22
++   rts
+
+colchk:
+    ldx #15
+-   cmp coltab,x
+    beq +
+    dex
+    bpl -
+    rts
++   stx COLOR
+    rts
+
+; ---- line linking, scrolling --------------------------------------------
+autoins:                        ; E967: open a line below row X
+-   inx
+    lda LDTB,x
+    bpl -
+    stx ILINE
+    cpx #25
+    bcc +
+    jsr scrup
+    ldx ILINE
+    dex
+    dec TBLX
+    jmp link
++   jsr insln
+    ldx ILINE
+link:                           ; E6DA: make row X a continuation line
+    asl LDTB,x
+    lsr LDTB,x
+    inx
+    lda LDTB,x
+    ora #$80
+    sta LDTB,x
+    dex
+    lda LNMX
+    clc
+    adc #64
+    sta LNMX
+-   lda LDTB,x
+    bmi +
+    dex
+    bne -
++   stx LROW
+    jmp pntx
+
+insln:                          ; rows ILINE..23 down one, clear ILINE
+    ldx #23
+-   cpx ILINE
+    bcc +
+    jsr rowcpy
+    lda LDTB,x
+    sta LDTB+1,x
+    dex
+    bpl -
++   ldx ILINE
+    jmp clrrow
+
+scrup:                          ; E8EA: whole screen up one row
+-   dec TBLX
+    dec LXSP
+    dec ILINE
+    lda #<(TXT+64)
+    sta FP
+    lda #>(TXT+64)
+    sta FP+1
+    lda #<TXT
+    sta BP
+    lda #>TXT
+    sta BP+1
+    lda #<1536
+    ldy #>1536
+    jsr dorc
+    ldx #<fscroll
+    jsr callram
+    ldx #0
+--  lda LDTB+1,x
+    sta LDTB,x
+    inx
+    cpx #24
+    bne --
+    lda #$80
+    sta LDTB+24
+    ldx #24
+    jsr clrrow
+    lda LDTB
+    bpl -
+    inc TBLX
+    inc ILINE
+    ldx TBLX
+    rts
+
+rowcpy:                         ; copy row X to row X+1 (keeps X)
+    jsr txp
+    lda FP
+    clc
+    adc #64
+    sta BP
+    lda FP+1
+    adc #0
+    sta BP+1
+    lda #64
+    ldy #0
+    jsr dorc
+    jsr bmp
+    lda BP
+    sta FP
+    clc
+    adc #<320
+    sta BP
+    lda BP+1
+    sta FP+1
+    adc #>320
+    sta BP+1
+    lda #<320
+    ldy #>320
+dorc:
+    sta LEN
+    sty LEN+1
+    stx XS
+    ldx #<rcopy
+    jsr callram
+    ldx XS
+    rts
+
+clrrow:                         ; clear row X (keeps X)
+    jsr bmp
+    lda #0
+    tay
+-   sta (BP),y
+    iny
+    bne -
+    inc BP+1
+    ldy #63
+-   sta (BP),y
+    dey
+    bpl -
+    jsr txp
+    lda #$20
+    ldy #63
+-   sta (FP),y
+    dey
+    bpl -
+    rts
+; =====================================================================
+;  IRQ part: watchdog + cursor blink (entered from $EA34)
+; =====================================================================
+!zone myirq
+myirq:
+    lda busy
+    bne .out
+    lda $D021
+    and #15
+    cmp curbg
+    bne .sc
+    lda COLOR
+    and #15
+    cmp curfg
+    beq +
+.sc: jsr setcol
++   lda $D018
+    and #$FE                ; bit 0 always reads 1
+    cmp #$48
+    beq +
+    lda $D011
+    and #$60
+    cmp #$20
+    bne +
+    lda $D018
+    and #2
+    lsr
+    sta want
+    lda #$48
+    sta $D018
+    sta pend
++   lda BLNSW
+    bne .out
+    dec BLNCT
+    bne .out
+    lda #20
+    sta BLNCT
+    lda $01
+    pha
+    and #$FE
+    sta $01
+    ldy PNTR
+    lda (PNT),y
+    sta GDBLN
+    lda BLNON
+    eor #1
+    sta BLNON
+    tax
+    lda GDBLN
+    cpx #0
+    beq +
+    eor #$80
++   jsr draw
+    pla
+    sta $01
+.out: jmp $EA61
+
+    +upto $EA31
+
+; =====================================================================
+;  rendering chunk
+; =====================================================================
+    +at RENDERAT
+!zone render
+draw:                           ; A = screen code at logical column Y
+    pha
+    tya
+    and #63
+    sta CC
+    tya
+    asl
+    asl
+    lda LROW
+    adc #0
+    sta RR
+    pla
+render:                         ; A = screen code at (RR, CC)
+    sta RCODE
+    and #$7F
+    tax
+    lda lcase
+    beq .up
+    txa
+    beq .up
+    cmp #27
+    bcc .low
+    cmp #65
+    bcc .up
+    cmp #91
+    bcs .up
+    sbc #63                 ; carry clear: A-64
+    tax
+.up:
+    lda #<RFONT
+    ldy #>RFONT
+    bne .go
+.low:
+    lda #<(RLFONT-8)
+    ldy #>(RLFONT-8)
+.go:
+    sta FP
+    sty FP+1
+    lda #0
+    sta G1
+    txa                     ; glyph = 8 bytes
+    asl
+    asl
+    rol G1
+    asl
+    rol G1
+    clc
+    adc FP
+    sta FP
+    lda G1
+    adc FP+1
+    sta FP+1
+    lda #0
+    bit RCODE
+    bpl +
+    lda #$1F
++   sta REVM
+    lda CC                  ; x = col*5
+    asl
+    asl
+    clc
+    adc CC
+    sta X5
+    lda #0
+    rol
+    sta X5H
+    lda X5
+    and #7
+    asl
+    asl
+    asl
+    asl
+    asl
+    sta OFF                 ; off*32
+    ldx RR
+    jsr bmp
+    lda X5
+    and #$F8
+    clc
+    adc BP
+    sta BP
+    lda X5H
+    adc BP+1
+    sta BP+1
+    ldy #7
+.gl: lda (FP),y
+    eor REVM
+    ora OFF
+    tax
+    lda SHH,x
+    sta GB,y
+    lda SHL,x
+    sta GB+8,y
+    dey
+    bpl .gl
+    lda OFF
+    ora #31
+    tax
+    lda SHH,x
+    eor #$FF
+    sta M0
+    lda SHL,x
+    eor #$FF
+    sta M1
+    ldx #<blit
+    jmp callram
+
+; unpack the 5-byte ROM font into RFONT (then build the shift tables)
+mkfont:
+    lda #<FONT
+    sta FP
+    lda #>FONT
+    sta FP+1
+    lda #<RFONT
+    sta BP
+    lda #>RFONT
+    sta BP+1
+    ldx #128+26
+.ug: ldy #4
+    lda (FP),y
+    sta T1                  ; column 4, bit n = row n
+    ldy #0
+.ur: sty YS
+    tya
+    lsr
+    tay
+    lda (FP),y
+    bcs +
+    lsr
+    lsr
+    lsr
+    lsr
++   and #15
+    lsr T1
+    rol                     ; columns 0-3 then column 4
+    ldy YS
+    sta (BP),y
+    iny
+    cpy #8
+    bne .ur
+    lda FP
+    clc
+    adc #5
+    sta FP
+    bcc +
+    inc FP+1
++   lda BP
+    clc
+    adc #8
+    sta BP
+    bcc +
+    inc BP+1
++   dex
+    bne .ug
+    jmp mksh
+
+setcol:                         ; colour matrix from COLOR and $D021
+    lda $D021
+    and #15
+    sta curbg
+    lda COLOR
+    and #15
+    sta curfg
+    asl
+    asl
+    asl
+    asl
+    ora curbg
+    ldx #<mfill
+callram:
+    stx TRAMT
+    jmp TRAM
+    +upto RENDEREND
+
+; =====================================================================
+;  case switching
+; =====================================================================
+    +at CASEAT
+!zone basin
+basin:
+    tya
+    pha
+    txa
+    pha
+    lda $01
+    pha
+    and #$FE
+    sta $01
+    lda CRSW
+    beq .kl
+    jmp rdline
+.kl:
+    lda pend
+    beq +
+    jsr recase
++   lda NDX
+    sta BLNSW
+    sta AUTODN
+    beq .kl
+    sei
+    lda BLNON
+    beq +
+    lda #0
+    sta BLNON
+    ldy PNTR
+    lda (PNT),y
+    jsr draw
++   jsr $E5B4
+    cmp #$83
+    bne +
+    ldx #9
+    sei
+    stx NDX
+-   lda runtxt-1,x
+    sta $0276,x
+    dex
+    bne -
+    beq .kl
++   cmp #$0D
+    beq .cr
+    jsr bsout
+    jmp .kl
+.cr:
+    ldy LNMX
+    sty CRSW
+-   lda (PNT),y
+    cmp #$20
+    bne +
+    dey
+    bne -
++   iny
+    sty INDX
+    ldy #0
+    sty AUTODN
+    sty PNTR
+    sty QTSW
+    lda LXSP
+    bmi rdline
+    ldx TBLX
+    cpx LXSP
+    beq .same
+-   lda LDTB,x
+    bmi +
+    dex
+    bne -
++   stx LROW
+    jsr pntx
+    cpx LXSP
+    bne rdline
+.same:
+    lda LXSPC
+    sta PNTR
+    cmp INDX
+    bcc rdline
+    jmp .eol
+rdline:
+    ldy PNTR
+    lda (PNT),y
+    sta DATA
+    and #$3F
+    asl DATA
+    bit DATA
+    bpl +
+    ora #$80
++   bcc +
+    ldx QTSW
+    bne ++
++   bvs ++
+    ora #$40
+++  inc PNTR
+    jsr qtchk
+    cpy INDX
+    bne .out
+.eol:
+    lda #0
+    sta CRSW
+    lda #$0D
+    ldx $99
+    cpx #3
+    beq +
+    ldx $9A
+    cpx #3
+    beq ++
++   jsr bsout
+++  lda #$0D
+.out:
+    sta DATA
+    pla
+    sta $01
+    pla
+    tax
+    pla
+    tay
+    lda DATA
+    cmp #$DE
+    bne +
+    lda #$FF
++   clc
+    rts
+
+; ---- cursor/line helpers -------------------------------------------------
+!zone recase
+recase:                         ; redraw letters if the case changed
+    lda #0
+    sta pend
+    lda want
+    cmp lcase
+    beq .r
+    sta lcase
+    lda #0
+    sta RR
+.rl: lda #0
+    sta CC
+.cl: ldx RR
+    jsr txp
+    ldy CC
+    lda (FP),y
+    tax
+    and #$3F
+    beq +
+    cmp #27
+    bcs +
+    txa
+    jsr render
++   inc CC
+    lda CC
+    cmp #64
+    bne .cl
+    inc RR
+    lda RR
+    cmp #25
+    bne .rl
+.r: rts
+
+    +upto CASEEND
+
+    +at KEYAT
+!zone keylog
+keylog:                         ; SHIFT+C= toggles the case (was $EB48)
+    lda SHFLAG
+    cmp #3
+    bne .kl
+    cmp LSTSHF
+    beq .kx
+    lda MODE
+    bmi .kj
+    lda want
+    eor #1
+    sta want
+    lda #1
+    sta pend
+.kj: jmp $EB76
+.kx: jmp $EB42
+.kl: jmp $EB64
+    +upto KEYEND
+
+    +at INIT2AT
+init2:                          ; copy RAM parts, build fonts and tables
+    ldx #LOWLEN-1
+-   lda lowimg,x
+    sta LOW,x
+    dex
+    bpl -
+    ldx #RAMLEN-1
+-   lda ramimg,x
+    sta RAMC,x
+    dex
+    bpl -
+    ldx #RAMLEN2-1
+-   lda ramimg2,x
+    sta RAMC+RAMLEN,x
+    dex
+    bpl -
+    ldx #5
+-   lda vecimg,x
+    sta $FFFA,x
+    dex
+    bpl -
+    jmp mkfont
+    +upto INIT2END
+
+    +at MKSHAT
+mksh:                           ; SHH/SHL[off*32+v] = (v<<11) >> off
+    ldy #0
+-   tya
+    and #31
+    asl
+    asl
+    asl
+    sta BP
+    lda #0
+    sta BP+1
+    tya
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    tax
+    beq +
+--  lsr BP
+    ror BP+1
+    dex
+    bne --
++   lda BP
+    sta SHH,y
+    lda BP+1
+    sta SHL,y
+    iny
+    bne -
+    rts
+    +upto MKSHEND
+
+; =====================================================================
+;  tables and images
+; =====================================================================
+    +at TABAT
+vicreg: !byte $11,$16,$18,$15,$1A,$20,$21
+vicval: !byte $3B,$C8,$48,$00,$00,$0E,$06
+coltab: !byte $90,$05,$1C,$9F,$9C,$1E,$1F,$9E,$81,$95,$96,$97,$98,$99,$9A,$9B
+vecimg: !word nmis, $FCE2, irqs
+    +upto TABEND
+
+    +at LOWIMGAT
+!zone lowimg
+lowimg:
+!pseudopc LOW {
+TRAM:
+    tax
+    lda $01
+    pha
+    lda #$35                ; all ROMs off, I/O on
+    sta $01
+    txa
+.tj: jsr RAMC
+    pla
+    sta $01
+    rts
+TRAMT = .tj+1
+irqs:                           ; IRQ while ROMs are off: run the KERNAL
+    pha                         ; handler with ROMs on, then come back
+    lda $01
+    pha
+    lda #$37
+    sta $01
+    lda #>irqr
+    pha
+    lda #<irqr
+    pha
+    lda #$20
+    pha
+    jmp $FF48
+irqr:
+    pla
+    sta $01
+    pla
+nmis:
+    rti
+}
+LOWLEN = * - lowimg
+!if LOW + LOWLEN > GB { !error "low image overlaps variables" }
+    +upto LOWIMGEND
+
+    +at RAMIMGAT
+!zone ramimg
+ramimg:
+!pseudopc RAMC {
+blit:                           ; merge GB into the bitmap at BP
+    ldy #7
+-   lda (BP),y
+    and M0
+    ora GB,y
+    sta (BP),y
+    dey
+    bpl -
+    lda M1
+    cmp #$FF
+    beq ++
+    ldy #15
+-   lda (BP),y
+    and M1
+    ora GB,y
+    sta (BP),y
+    dey
+    cpy #8
+    bcs -
+++  rts
+rcopy:                          ; LEN bytes from (FP) to (BP), ascending
+    ldy #0
+    ldx LEN+1
+    beq +
+-   lda (FP),y
+    sta (BP),y
+    iny
+    bne -
+    inc FP+1
+    inc BP+1
+    dex
+    bne -
++   ldx LEN
+    beq +
+-   lda (FP),y
+    sta (BP),y
+    iny
+    dex
+    bne -
++   rts
+mfill:                          ; colour matrix := A
+    ldx #$34
+    stx $01
+    ldy #0
+-   sta $D000,y
+    sta $D100,y
+    sta $D200,y
+    sta $D2E8,y
+    iny
+    bne -
+    ldx #$35
+    stx $01
+    rts
+}
+RAMLEN = * - ramimg
+    +upto RAMIMGEND
+
+    +at RAM2AT
+ramimg2:
+!pseudopc RAMC+RAMLEN {
+fscroll:                        ; bitmap rows 1-24 -> 0-23, 2 bytes/loop
+    ldx #10
+-   lda fsinit,x
+    sta .s0+1,x
+    dex
+    bpl -
+    ldx #30
+.pg: ldy #127
+.s0: lda BMP+320,y
+.d0: sta BMP,y
+.s1: lda BMP+448,y
+.d1: sta BMP+128,y
+    dey
+    bpl .s0
+    inc .s0+2
+    inc .d0+2
+    inc .s1+2
+    inc .d1+2
+    dex
+    bne .pg
+    rts
+fsinit:
+    !word BMP+320
+    !byte $99                   ; opcodes between the operands
+    !word BMP
+    !byte $B9
+    !word BMP+448
+    !byte $99
+    !word BMP+128
+}
+RAMLEN2 = * - ramimg2
+!if RAMC + RAMLEN + RAMLEN2 > $A700 { !error "RAM code too long" }
+!if >blit != >fscroll { !error "RAM routines must share one page" }
+    +upto RAM2END
+
+; =====================================================================
+;  fonts
+; =====================================================================
+    +at FONTAT
+FONT:   !binary "font/font.bin"
+    +upto FONTEND
+    +at LFONTAT
+LFONT:  !binary "font/lfont.bin"
+    +upto LFONTEND
+
+; =====================================================================
+;  PRG build only: hooks
+; =====================================================================
+!if PRG = 1 {
+!zone pinit
+pinit:
+    sei
+    lda #<pbsout
+    sta $0326
+    lda #>pbsout
+    sta $0327
+    lda #<pbasin
+    sta $0324
+    lda #>pbasin
+    sta $0325
+    lda #<pirq
+    sta $0314
+    lda #>pirq
+    sta $0315
+    lda #<pnmi
+    sta $0318
+    lda #>pnmi
+    sta $0319
+    jsr init
+    cli
+    rts
+pbsout:
+    pha
+    lda $9A
+    cmp #3
+    beq +
+    pla
+    jmp $F1CA
++   pla
+    jmp bsout
+pbasin:
+    lda $99
+    bne +
+    lda PNTR
+    sta LXSPC
+    lda TBLX
+    sta LXSP
+    jmp basin
++   cmp #3
+    bne +
+    sta CRSW
+    lda LNMX
+    sta INDX
+    jmp basin
++   jmp $F157
+pirq:
+    jsr $FFEA
+    jmp myirq
+pnmi:                           ; like $FE47, but RUN/STOP+RESTORE comes
+    pha                         ; back in 64 columns
+    txa
+    pha
+    tya
+    pha
+    lda #$7F
+    sta $DD0D
+    ldy $DD0D
+    bmi .rs
+    jsr $FD02
+    bne +
+    jmp ($8002)
++   jsr $F6BC
+    jsr $FFE1
+    bne .rs
+    jsr $FD15
+    jsr $FDA3
+    jsr $E518
+    jsr pinit
+    jmp ($A002)
+.rs: jmp $FE72
+runtxt:
+    !byte $4C,$CF,$22,$2A,$22,$0D,$52,$D5,$0D
+}
