@@ -1053,7 +1053,9 @@ basin:
 .kl:
     lda pend
     beq +
+    inc busy                ; keep the cursor blink out of the way
     jsr recase
+    dec busy
 +   lda NDX
     sta BLNSW
     sta AUTODN

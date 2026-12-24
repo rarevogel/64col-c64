@@ -1,0 +1,22 @@
+; 64col.prg: BASIC line "10 SYS2080:NEW", then copy the driver to $C000
+!to "build/64col.prg", cbm
+* = $0801
+    !word eol, 10
+    !byte $9E
+    !text "2080:", $A2, 0
+eol: !word 0
+    !fill $0820 - *, 0
+    ldx #>(PAYLEN + 255)
+    ldy #0
+cp: lda payload,y
+cd: sta $C000,y
+    iny
+    bne cp
+    inc cp+2
+    inc cd+2
+    dex
+    bne cp
+    jmp $C000 + PINIT_OFS
+payload:
+    !binary "build/payload.bin"
+PAYLEN = * - payload

@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
 """k64patch.py - turn your own C64 KERNAL ROM (901227-03) into the
-64-column KERNAL (K64): 64x25 text in hires bitmap mode, no tape support,
-LOAD/SAVE default to drive 8.
+64-column KERNALs of K64 (no tape support, LOAD/SAVE default to drive 8):
 
-usage:  python3 k64patch.py [kernal-901227-03.bin] [kernal-64col.bin]
+  kernal-64x25.bin   64 x 25 characters, 5x8 font
+  kernal-64x28.bin   64 x 28 characters, 5x7 font
 
-Without arguments the script looks for the KERNAL in the usual VICE
-locations (also the Flatpak install) and writes kernal-64col.bin in the
-current directory. The patch only contains the new bytes, not Commodore's code.
+usage:  python3 k64patch.py [kernal-901227-03.bin] [--25 | --28]
+
+Without a path the script looks for the KERNAL in the usual VICE locations
+(also the Flatpak install). Both files are written to the current directory
+unless you ask for one with --25 or --28. The patches only contain the new
+bytes, not Commodore's code.
 """
 import hashlib, os, sys, glob
 
 SOURCE_SHA1 = "1d503e56df85a62fee696e7618dc5b4e781df1bb"   # kernal-901227-03
-TARGET_SHA1 = "@@TARGET@@"
-PATCH = [
-@@PATCH@@
-]
+PATCHES = {
+    "25": ("@@TARGET25@@", [
+@@PATCH25@@
+    ]),
+    "28": ("@@TARGET28@@", [
+@@PATCH28@@
+    ]),
+}
 
 CANDIDATES = [
     "kernal-901227-03.bin", "kernal",
@@ -35,24 +42,27 @@ def find():
     return None
 
 def main():
-    src = sys.argv[1] if len(sys.argv) > 1 else find()
-    out = sys.argv[2] if len(sys.argv) > 2 else "kernal-64col.bin"
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    which = [a[2:] for a in sys.argv[1:] if a in ("--25", "--28")] or ["25", "28"]
+    src = args[0] if args else find()
     if not src:
         sys.exit("No kernal-901227-03.bin found. Pass its path: python3 k64patch.py /path/to/kernal-901227-03.bin")
-    data = bytearray(open(src, "rb").read())
-    sha = hashlib.sha1(data).hexdigest()
-    if sha == TARGET_SHA1:
-        sys.exit(src + " is already the 64-column KERNAL.")
-    if len(data) != 8192 or sha != SOURCE_SHA1:
+    orig = open(src, "rb").read()
+    sha = hashlib.sha1(orig).hexdigest()
+    if len(orig) != 8192 or sha != SOURCE_SHA1:
         sys.exit(src + " is not KERNAL 901227-03 (sha1 %s).\n"
-                 "This patch only fits that revision (the one VICE uses by default)." % sha)
-    for off, hexbytes in PATCH:
-        b = bytes.fromhex(hexbytes)
-        data[off:off + len(b)] = b
-    assert hashlib.sha1(data).hexdigest() == TARGET_SHA1
-    open(out, "wb").write(data)
+                 "The patches only fit that revision (the one VICE uses by default)." % sha)
     print("read   ", src)
-    print("wrote  ", out, "(8192 bytes, sha1 %s)" % TARGET_SHA1)
+    for name in which:
+        target, patch = PATCHES[name]
+        data = bytearray(orig)
+        for off, hexbytes in patch:
+            b = bytes.fromhex(hexbytes)
+            data[off:off + len(b)] = b
+        assert hashlib.sha1(data).hexdigest() == target
+        out = "kernal-64x%s.bin" % name
+        open(out, "wb").write(data)
+        print("wrote  ", out)
 
 if __name__ == "__main__":
     main()

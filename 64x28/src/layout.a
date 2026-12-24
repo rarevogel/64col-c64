@@ -1,0 +1,34 @@
+; where the pieces go inside the KERNAL ROM (901227-03)
+; freed: the old screen editor, the tape routines and tape messages
+INITEND   = $E5B4              ; init + tables from $E518 (old editor)
+MAINEND   = $EA31              ; main chunk from $E5CA (old editor)
+TABAT     = INITTAB            ; tables follow init (see k64.a)
+FONTAT    = $F72C              ; tape area: font, renderer, IRQ part
+FONTEND   = $FB8E
+CASEAT    = $FB97              ; tape area: CHRIN + case switching
+CASEEND   = $FCD1
+KEYAT     = $ECB9              ; old VIC init table
+KEYEND    = $ECE7
+LOWIMGAT  = $EC44              ; old CHR$(14) code
+LOWIMGEND = $EC78
+INIT2AT   = $F53C              ; tape LOAD code
+INIT2END  = $F5A9
+MKSHAT    = $F662              ; tape SAVE code
+MKSHEND   = $F68E
+; the RAM routines (build/ram.bin) in five pieces
+RAMP1AT   = $EA37              ; old cursor blink + tape sense in the IRQ
+RAMP1LEN  = $EA7B - $EA37
+RAMP1END  = $EA7B
+RAMP2AT   = $F38E              ; tape OPEN code
+RAMP2LEN  = $F3D3 - $F38E
+RAMP2END  = $F3D3
+RAMP3AT   = $F0D8              ; "PRESS PLAY ON TAPE" / "PRESS RECORD..."
+RAMP3LEN  = $F106 - $F0D8
+RAMP3END  = $F106
+RAMP4AT   = $F17C              ; tape CHRIN code
+RAMP4LEN  = $F1AD - $F17C
+RAMP4END  = $F1AD
+RAMP5AT   = $F2CB              ; tape CLOSE code
+RAMP5END  = $F2EE
+RAMTABAT  = $ECF0              ; old screen line address table
+RAMTABEND = $ED09

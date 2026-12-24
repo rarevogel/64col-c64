@@ -1,5 +1,5 @@
 #!/bin/sh
-# build.sh [kernal-901227-03.bin] - builds build/kernal-64.bin and build/64col.prg
+# build.sh [kernal-901227-03.bin] - builds build/kernal-64.bin and build/64col.prg (64x25)
 set -e
 cd "$(dirname "$0")"
 mkdir -p build

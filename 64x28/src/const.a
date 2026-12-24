@@ -1,0 +1,70 @@
+!cpu 6510
+!ifndef PRG { PRG = 0 }
+
+TXT     = $A000
+BMP     = $E000
+ROWS    = 28            ; text rows of 7 pixel lines
+RAMC    = $A700
+SHH     = $A900         ; shift tables: [off*32+v] -> left / right byte
+SHL     = $AA00
+RFONT   = $AB00         ; unpacked fonts: 8 rows of 5-bit values
+RLFONT  = RFONT+1024
+LDTB    = $02E2         ; line links: ROWS bytes + sentinel ($02E2-$02FE)
+LOW     = $02A7
+
+NDX     = $C6
+RVS     = $C7
+INDX    = $C8
+LXSP    = $C9
+LXSPC   = $CA
+BLNSW   = $CC
+BLNCT   = $CD
+GDBLN   = $CE
+BLNON   = $CF
+CRSW    = $D0
+PNT     = $D1
+PNTR    = $D3
+QTSW    = $D4
+LNMX    = $D5
+TBLX    = $D6
+DATA    = $D7
+INSRT   = $D8
+BP      = $F3           ; bitmap / destination pointer (was colour ptr)
+FP      = $B0           ; font / source pointer (was tape timing)
+COLOR   = $0286
+KEYLOG  = $028F
+SHFLAG  = $028D
+LSTSHF  = $028E
+MODE    = $0291
+AUTODN  = $0292
+ILINE   = $02A5
+
+; ---- glyph buffer after the low RAM code (see lowimg)
+GB      = $02D0         ; 16 bytes: shifted glyph, left and right byte
+M0      = GB+16
+M1      = M0+1
+; ---- variables in zero page $D9-$F1 (the old line link table)
+busy    = $D9
+lcase   = $DA
+want    = $DB
+pend    = $DC
+curfg   = $DD
+curbg   = $DE
+LROW    = $DF
+RR      = $E0
+CC      = $E1
+RCODE   = $E2
+REVM    = $E3
+OFF     = $E4           ; holds off*32
+X5      = $E5
+X5H     = $E6
+G0      = $E7
+G1      = $E8
+LEN     = $E9           ; 2 bytes
+XS      = $EB
+YS      = $EC
+T1      = $ED
+BP2     = $EE           ; 2 bytes: lower part of a character cell
+SPL     = $F0           ; line where a character crosses into BP2
+T2      = $F1
+

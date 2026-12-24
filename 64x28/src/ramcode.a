@@ -1,0 +1,143 @@
+; =====================================================================
+;  K64 helper routines that run in RAM with the ROMs switched off
+;  ($01 = $35). Assembled on their own to build/ram.bin; the KERNAL
+;  build stores the bytes in several small gaps and init2 copies them
+;  back together to RAMC.
+; =====================================================================
+!source "src/const.a"
+!to "build/ram.bin", plain
+* = RAMC
+
+!zone blit
+blit:                           ; merge GB into the bitmap at BP / BP2
+    lda #0                      ; left byte: lines 0-6
+    ldx SPL
+    jsr .col
+    lda M1
+    cmp #$FF
+    beq .x                      ; nothing spills into the right byte
+    inc .am+1                   ; and M0 -> and M1
+    lda SPL
+    clc
+    adc #8
+    tax
+    lda #8                      ; right byte: GB+8..14
+    jsr .col
+    dec .am+1
+.x: rts
+.col:                           ; lines A..A+6, switch to BP2 at line X
+    stx .sp+1
+    tay
+    clc
+    adc #7
+    sta .en+1
+    lda #BP
+    sta .ld+1
+    sta .st+1
+.lp:
+.sp: cpy #0
+    bne +
+    lda #BP2
+    sta .ld+1
+    sta .st+1
++
+.ld: lda (BP),y
+.am: and M0
+    ora GB,y
+.st: sta (BP),y
+    iny
+.en: cpy #0
+    bne .lp
+    rts
+
+lcopy:                          ; one pixel line: 40 bytes, step 8
+    ldy #0
+-   lda (FP),y
+    sta (BP),y
+    tya
+    clc
+    adc #8
+    tay
+    bne -
+    inc FP+1
+    inc BP+1
+-   lda (FP),y
+    sta (BP),y
+    tya
+    clc
+    adc #8
+    tay
+    cpy #64
+    bne -
+    rts
+
+rcopy:                          ; LEN bytes from (FP) to (BP), ascending
+    ldy #0
+    ldx LEN+1
+    beq +
+-   lda (FP),y
+    sta (BP),y
+    iny
+    bne -
+    inc FP+1
+    inc BP+1
+    dex
+    bne -
++   ldx LEN
+    beq +
+-   lda (FP),y
+    sta (BP),y
+    iny
+    dex
+    bne -
++   rts
+
+mfill:                          ; colour matrix := A
+    ldx #$34
+    stx $01
+    ldy #0
+-   sta $D000,y
+    sta $D100,y
+    sta $D200,y
+    sta $D2E8,y
+    iny
+    bne -
+    ldx #$35
+    stx $01
+    rts
+
+!zone fscroll
+fscroll:                        ; bitmap up 7 pixel lines
+    lda #<BMP
+    sta BP
+    lda #>BMP
+    sta BP+1
+    lda #<(BMP+319)             ; line t>0 comes from 319 bytes further,
+    sta BP2                     ; line 0 from line 7 of the same cell
+    lda #>(BMP+319)
+    sta BP2+1
+    ldx #30                     ; cell rows 0-23
+.pg: ldy #0
+.c: tya
+    ora #7
+    tay
+    lda (BP),y
+    sta T1
+!for .i, 1, 7 {
+    lda (BP2),y
+    sta (BP),y
+    dey
+}
+    lda T1
+    sta (BP),y
+    tya
+    clc
+    adc #8
+    tay
+    bne .c
+    inc BP+1
+    inc BP2+1
+    dex
+    bne .pg
+    rts
+RAMEND:
