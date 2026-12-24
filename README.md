@@ -16,6 +16,7 @@ Each variant is available as a patched KERNAL and as a loadable PRG.
 |---|---|
 | ![64x25](screenshots/screenshot-64x25-run.png) | ![64x28](screenshots/screenshot-64x28-run.png) |
 | ![64x25 PETSCII](screenshots/screenshot-64x25-petscii.png) | ![64x28 PETSCII](screenshots/screenshot-64x28-petscii.png) |
+| ![64x25 start-up](screenshots/screenshot-64x25-boot.png) | ![64x28 start-up](screenshots/screenshot-64x28-boot.png) |
 
 ## The two variants
 
@@ -33,6 +34,7 @@ Each variant is available as a patched KERNAL and as a loadable PRG.
 | KERNAL space used | old screen editor and tape routines | also the tape messages and the tape part of the IRQ |
 | PRG version | `64col25.prg` | `64col28.prg` |
 | KERNAL image | `kernal-64x25.bin` | `kernal-64x28.bin` |
+| Start-up banner | `**** COMMODORE 64 BASIC V2  64X25 VERSION ****` | `**** COMMODORE 64 BASIC V2  64X28 VERSION ****` |
 
 **Which one to use:**
 * Take **64×25** if you mostly read and type BASIC and want the clearest font.
@@ -77,6 +79,8 @@ The loader copies the driver to `$C000`, switches to 64 columns and clears itsel
 ## What is different from a normal C64 (both variants)
 
 * **64 columns.** It is still 320 × 200 pixels, with 5 pixels per character.
+* **Colours.** The screen starts with a black border and background and light green text (colour 13). RUN/STOP+RESTORE brings these colours back.
+* **Start-up banner** (KERNAL versions). It says which variant is running, with the version underlined. The banner and the `64K RAM SYSTEM` line are both centred for 64 columns.
 * **Lines up to 88 characters.** A logical line can span two screen rows (128 positions). BASIC itself accepts at most 88 characters per line, which is more than the normal 80. A longer line gives `?STRING TOO LONG ERROR`, and the text stays on screen so that you can fix it.
 * **One text colour for the whole screen.** Colour codes such as `CHR$(5)`, CTRL-colour keys and `POKE 646,x` change all the text at once, and `POKE 53281,x` changes the background. In hires mode the colours belong to 8×8 cells, and 5-pixel characters don't line up with those cells. The border colour (`POKE 53280,x`) works normally.
 * **Lower case** works as usual: `CHR$(14)` / `CHR$(142)`, SHIFT+C=, `CHR$(8)` / `CHR$(9)` to lock and unlock, and even `POKE 53272,23` / `POKE 53272,21`.
@@ -86,6 +90,7 @@ The loader copies the driver to `$C000`, switches to 64 columns and clears itsel
   * `LOAD` and `SAVE` default to **drive 8**, so `LOAD"PROGRAM"` and `SAVE"PROGRAM"` work without `,8`.
   * SHIFT+RUN/STOP types `L(shift-O)"*"` and `RUN`, which loads and runs the first file on the disk.
   * The KERNAL call SCREEN (`$FFED`) returns 64 columns and 25 or 28 rows. PLOT (`$FFF0`) works with columns 0-63.
+  * The start-up screen is printed by a small routine (`banner`) from compressed text at `$E473`, where the old banner text was. The 10-byte routine that followed the old text (called by `CMD`) moved to the end of that text, into unused bytes at the end of the BASIC part of the ROM.
 
 ## What does not work
 
@@ -130,9 +135,31 @@ The KERNAL zero-page locations keep their meaning: `$D3` cursor column, `$D6` ro
 You need [ACME](https://sourceforge.net/projects/acme-crossass/) (`sudo apt install acme`), Python 3 with Pillow, and for the fonts the X11 fonts (`sudo apt install xfonts-base`).
 
 ```
+./build.sh /path/to/kernal-901227-03.bin        # builds both variants and dist/k64patch.py + the IPS files
+```
+
+or one variant at a time:
+
+```
 64x25/build.sh /path/to/kernal-901227-03.bin    # 64x25/build/kernal-64.bin and 64col.prg
 64x28/build.sh /path/to/kernal-901227-03.bin    # 64x28/build/...
 python3 tools/mkpatch.py                         # dist/k64patch.py and the two IPS files
+```
+
+Layout of the package:
+
+```
+k64/
+  build.sh              builds everything
+  k64patch.py           ready-made patcher (both variants)
+  kernal-64x25.ips      the same patches as IPS files
+  kernal-64x28.ips
+  64col25.prg           ready-made PRG versions
+  64col28.prg
+  64x25/                source of the 64x25 variant: build.sh, src/, font/
+  64x28/                source of the 64x28 variant: build.sh, src/, font/
+  tools/                patch generator
+  screenshots/
 ```
 
 Each variant folder has:

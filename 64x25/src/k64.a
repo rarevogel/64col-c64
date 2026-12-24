@@ -156,6 +156,39 @@ T1      = YS+1
     jmp $F707               ; LOAD from tape
     * = $F65F, overlay
     jmp $F707               ; SAVE to tape
+    ; ---- start-up banner, centred for 64 columns, with the version
+    ; underlined. BASIC's call at $E429 now goes to "banner", which
+    ; prints btxt ($FF, n, c = n times character c). The small routine
+    ; behind the old text ($E4AD, called from $E118) moves to chkcmd.
+    * = $E429, overlay
+    jsr banner
+    nop
+    nop
+    nop
+    nop
+    * = $E473, overlay
+btxt:
+    !byte $93, $0D
+    !byte $FF, 9, $20
+    !text "**** COMMODORE 64 BASIC V2  64X25 VERSION ****"
+    !byte $0D
+    !byte $FF, 37, $20
+    !byte $FF, 13, $A3          ; line under "64X25 VERSION"
+    !byte $0D
+    !byte $FF, 13, $20
+    !text "64K RAM SYSTEM  "
+    !byte 0
+chkcmd:
+    pha
+    jsr $FFC9
+    tax
+    pla
+    bcc +
+    txa
++   rts
+    !if * > $E4D3 { !error "banner too long" }
+    * = $E118, overlay
+    jsr chkcmd
     ; ---- SHIFT+RUN/STOP text: L(shift-O)"*" RETURN R(shift-U) RETURN
     * = $ECE7, overlay
 runtxt:
@@ -192,7 +225,7 @@ init:
     lda #10
     sta $0289
     sta $028C
-    lda #14
+    lda #13                 ; light green text
     sta COLOR
     lda #4
     sta $028B
@@ -214,6 +247,27 @@ init:
     pla
     sta $01
     rts
+!if PRG = 0 {
+!zone banner
+banner:                         ; print btxt (start-up screen)
+    ldx #$FF
+.n: inx
+    lda btxt,x
+    beq .d
+    cmp #$FF
+    bne .p
+    ldy btxt+1,x
+    lda btxt+2,x
+    inx
+    inx
+-   jsr $FFD2
+    dey
+    bne -
+    beq .n
+.p: jsr $FFD2
+    bne .n
+.d: rts
+}
     +upto $E5B4
 
 ; =====================================================================
@@ -1279,7 +1333,7 @@ mksh:                           ; SHH/SHL[off*32+v] = (v<<11) >> off
 ; =====================================================================
     +at TABAT
 vicreg: !byte $11,$16,$18,$15,$1A,$20,$21
-vicval: !byte $3B,$C8,$48,$00,$00,$0E,$06
+vicval: !byte $3B,$C8,$48,$00,$00,$00,$00   ; border and background black
 coltab: !byte $90,$05,$1C,$9F,$9C,$1E,$1F,$9E,$81,$95,$96,$97,$98,$99,$9A,$9B
 vecimg: !word nmis, $FCE2, irqs
     +upto TABEND
